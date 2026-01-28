@@ -1,0 +1,99 @@
+#!/bin/bash
+# Script de configuração do MITM Proxy para Free Fire
+
+echo "=== CONFIGURAÇÃO DO MITM PROXY ==="
+
+# Instalar dependências necessárias
+echo "[1/6] Instalando dependências..."
+apt update
+apt install -y net-tools iptables
+
+# Verificar se MITM está rodando
+echo "[2/6] Verificando MITM Proxy..."
+if ! pgrep -f "mitmdump" > /dev/null; then
+    echo "Iniciando MITM Proxy..."
+    mitmdump -s /root/ff_interceptor.py --listen-port 7800 --listen-host 0.0.0.0 &
+    sleep 3
+fi
+
+# Configurar iptables para redirecionar tráfego
+echo "[3/6] Configurando iptables..."
+iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 7800
+iptables -t nat -A PREROUTING -p tcp --dport 443 -j REDIRECT --to-port 7800
+
+# Permitir conexões externas
+echo "[4/6] Configurando firewall..."
+ufw allow 7800/tcp
+ufw allow 80/tcp  
+ufw allow 443/tcp
+
+# Criar script interceptor para Free Fire
+echo "[5/6] Criando interceptor do Free Fire..."
+cat > /root/ff_interceptor.py << 'EOF'
+from mitmproxy import http
+import json
+import time
+
+class FreeFireInterceptor:
+    def __init__(self):
+        self.session_data = {}
+        print("Free Fire Interceptor iniciado!")
+        
+    def request(self, flow: http.HTTPFlow) -> None:
+        # Capturar requisições do Free Fire
+        if "freefire" in flow.request.pretty_url.lower() or \
+           "garena" in flow.request.pretty_url.lower() or \
+           "dts-freefire" in flow.request.pretty_url.lower():
+            
+            print(f"[REQUEST] {flow.request.method} {flow.request.pretty_url}")
+            
+            # Log detalhado da requisição
+            with open("/root/ff_requests.log", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} - {flow.request.method} {flow.request.pretty_url}\n")
+                if flow.request.content:
+                    try:
+                        f.write(f"Content: {flow.request.content.decode('utf-8')[:500]}\n")
+                    except:
+                        f.write(f"Content (binary): {len(flow.request.content)} bytes\n")
+                f.write("---\n")
+    
+    def response(self, flow: http.HTTPFlow) -> None:
+        # Processar respostas do Free Fire
+        if "freefire" in flow.request.pretty_url.lower() or \
+           "garena" in flow.request.pretty_url.lower():
+            
+            print(f"[RESPONSE] {flow.response.status_code} {flow.request.pretty_url}")
+            
+            # Log da resposta
+            with open("/root/ff_responses.log", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} - {flow.response.status_code} {flow.request.pretty_url}\n")
+                if flow.response.content:
+                    try:
+                        content = flow.response.content.decode('utf-8')
+                        f.write(f"Response: {content[:500]}\n")
+                    except:
+                        f.write(f"Response (binary): {len(flow.response.content)} bytes\n")
+                f.write("---\n")
+
+addons = [
+    FreeFireInterceptor()
+]
+EOF
+
+# Reiniciar MITM com novo script
+echo "[6/6] Reiniciando MITM Proxy..."
+pkill -f "mitmdump"
+mitmdump -s /root/ff_interceptor.py --listen-port 7800 --listen-host 0.0.0.0 --ssl-insecure &
+
+echo ""
+echo "=== CONFIGURAÇÃO CONCLUÍDA ==="
+echo "MITM Proxy rodando na porta 7800"
+echo "Interceptor do Free Fire ativado"
+echo "Logs salvos em /root/ff_requests.log e /root/ff_responses.log"
+echo ""
+echo "Para verificar conexões:"
+echo "tail -f /root/ff_requests.log"
+echo "tail -f /root/ff_responses.log"
+echo ""
+echo "Para testar conexão:"
+echo "curl -x http://localhost:7800 http://httpbin.org/ip"
